@@ -10,6 +10,12 @@ from typing import Optional
 from .acceptance import run_acceptance
 from .bench import run_benchmark
 from .core import parse_record
+from .courseware import (
+    build_courseware,
+    generate_question_bank,
+    question_fingerprint,
+    run_courseware_benchmark,
+)
 from .sample import LEAVES_FIXTURE_PATH, REPO_ROOT, SAMPLE_RECORD
 
 MIME = {
@@ -117,6 +123,61 @@ def cmd_bench(args: argparse.Namespace) -> int:
     return 0 if r["pass"] else 1
 
 
+def cmd_courseware(args: argparse.Namespace) -> int:
+    text, path = _load_record(args)
+    spec: dict = {"line": args.line}
+    if args.stops:
+        spec["stops"] = [int(s) for s in args.stops.split(",") if s.strip()]
+    cw = build_courseware(text, spec)
+    print(f"课件: {cw['id']}（谱文件 {path}）")
+    print(f"谱线 L{cw['lineId']}（深度 {cw['lineDepth']}）· {len(cw['moves'])} 手 · "
+          f"{len(cw['segments'])} 个播放分段 · {len(cw['questions'])} 道关键手题")
+    for seg in cw["segments"]:
+        lock = f"（答对 {seg['lockedBy']} 后解锁）" if seg["lockedBy"] else "（开篇即播）"
+        print(f"  分段{seg['index']} {lock}: {' '.join(m['text'] for m in seg['moves'])}")
+    for q in cw["questions"]:
+        side = "黑方" if q["sideToMove"] == "B" else "白方"
+        print(f"\n题 {q['id']}：第 {q['moveIndex'] + 1} 手被挡住，轮到 {side} 走")
+        print("\n".join(q["diagram"]))
+        print(f"  可点击候选: {' / '.join(c['text'] for c in q['candidates'])}")
+        print(f"  答案: {q['answer']['text']} · 遮住的后续 {len(q['masked'])} 手: "
+              f"{' '.join(m['text'] for m in q['masked'])}")
+    return 0
+
+
+def cmd_cwbench(args: argparse.Namespace) -> int:
+    r = run_courseware_benchmark(sets=args.sets, workers=args.workers)
+    print("课件产出基准（双核并行，可点击课件）")
+    print(f"  课件套数        : {r['sets']}（实际产出 {r['built']}）")
+    print(f"  并行进程        : {r['workers']}")
+    print(f"  总耗时          : {r['ms']} ms -> {r['setsPerSec']:,} 套/秒")
+    print(f"  校验和          : {r['checksum']}")
+    print(f"  结论            : 门槛 < {r['thresholdMs']} ms，{'PASS' if r['pass'] else 'FAIL'}")
+    return 0 if r["pass"] else 1
+
+
+def cmd_cwbank(_args: argparse.Namespace) -> int:
+    r = generate_question_bank()
+    bank, questions, pairs = r["bank"], r["questions"], r["collisionPairs"]
+    print(f"题库: {len(bank)} 题 · 同貌异手对 {len(pairs)} 组")
+    own = sum(1 for q in questions if bank.score(q["id"], q["answer"]["text"])["correct"])
+    cross = sum(
+        1 for q in questions for o in questions
+        if o["id"] != q["id"] and bank.score(o["id"], q["answer"]["text"])["correct"]
+    )
+    fingerprints = {question_fingerprint(q) for q in questions}
+    print(f"  自答正确        : {own}/{len(bank)}")
+    print(f"  交叉误判        : {cross}（任何一题的答案拿去判其他题均不得分）")
+    print(f"  指纹互异        : {len(fingerprints)}/{len(bank)}（轮到哪方+盘面）")
+    a, b = pairs[0]
+    qa, qb = bank.get(a), bank.get(b)
+    print(f"  样例同貌对      : {a}（{qa['sideToMove']} 走，答 {qa['answer']['text']}） vs "
+          f"{b}（{qb['sideToMove']} 走，答 {qb['answer']['text']}）")
+    ok = own == len(bank) and cross == 0 and len(fingerprints) == len(bank)
+    print(f"  结论            : {'判分不串，PASS' if ok else '存在串题，FAIL'}")
+    return 0 if ok else 1
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import functools
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -172,6 +233,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--moves", type=int, default=200_000)
     p_bench.add_argument("--runs", type=int, default=1)
     p_bench.set_defaults(func=cmd_bench)
+
+    p_cw = sub.add_parser("courseware", help="抠出谱线生成讲解课件（关键手答题关卡）")
+    p_cw.add_argument("file", nargs="?", default=None)
+    p_cw.add_argument("--line", type=int, default=0)
+    p_cw.add_argument("--stops", default="")
+    p_cw.set_defaults(func=cmd_courseware)
+
+    p_cwbench = sub.add_parser("cwbench", help="双核课件产出基准（< 1.4 秒）")
+    p_cwbench.add_argument("--sets", type=int, default=500)
+    p_cwbench.add_argument("--workers", type=int, default=2)
+    p_cwbench.set_defaults(func=cmd_cwbench)
+
+    p_cwbank = sub.add_parser("cwbank", help="核验 40 题题库：同貌异手判分不串")
+    p_cwbank.set_defaults(func=cmd_cwbank)
 
     p_serve = sub.add_parser("serve", help="启动静态复盘桌服务器")
     p_serve.add_argument("--port", type=int, default=8123)

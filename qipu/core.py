@@ -2,7 +2,7 @@
 
 QPF-1 谱式见同目录上层 sample/sample.qipu：
   @board N        棋盘边长（默认 8，坐标列 a.. 行 1..N，N<=9）
-  { 注释 }         可跨行 UTF-8 注释
+  { 注释 }         可跨行 UTF-8 注释；\{ \} \\ 为转义（评语可含花括号与反斜杠）
   1. Bd4 We4      手 = B/W + 列字母 + 行数字（3 字符原子）；数字序号按注解跳过
   ( ... )         括号开合变例分支，可嵌套
 """
@@ -292,9 +292,12 @@ class ScoreTree:
         }
 
 
-WS, COMMENT, NUM, MOVE, HDR_KEY, HDR_BOARD, HDR_SKIP = (
-    "ws", "comment", "num", "move", "hdrKey", "hdrBoard", "hdrSkip",
+WS, COMMENT, COMMENT_ESC, NUM, MOVE, HDR_KEY, HDR_BOARD, HDR_SKIP = (
+    "ws", "comment", "commentEsc", "num", "move", "hdrKey", "hdrBoard", "hdrSkip",
 )
+
+# 评语转义符：\{ \} \\ 分别产出字面 { } \；反斜杠后接其他字符时反斜杠按字面保留。
+COMMENT_ESCAPABLE = frozenset("{}\\")
 
 
 class FeedParser:
@@ -316,6 +319,7 @@ class FeedParser:
         self.chars_fed = 0
         self.record_events = record_events
         self.events: Optional[list] = [] if record_events else None
+        self.comment_chars: Optional[list] = None  # record_events 时缓存当前评语字符
         self.closed = False
 
     @property
@@ -380,8 +384,24 @@ class FeedParser:
     def _char(self, ch: str) -> None:
         state = self.state
         if state == COMMENT:
+            if ch == "\\":
+                self.state = COMMENT_ESC
+                return
             if ch == "}":
-                self.state = WS
+                self._close_comment()
+                return
+            if self.comment_chars is not None:
+                self.comment_chars.append(ch)
+            return
+        if state == COMMENT_ESC:
+            # 转义状态随实例保持，断包落在反斜杠与转义字符之间也能正确续接。
+            if ch in COMMENT_ESCAPABLE:
+                if self.comment_chars is not None:
+                    self.comment_chars.append(ch)
+            elif self.comment_chars is not None:
+                self.comment_chars.append("\\")
+                self.comment_chars.append(ch)
+            self.state = COMMENT
             return
         if state == WS:
             self._ws_char(ch)
@@ -429,6 +449,8 @@ class FeedParser:
         if ch.isspace():
             return
         if ch == "{":
+            if self.record_events:
+                self.comment_chars = []
             self.state = COMMENT
             return
         if ch == "@":
@@ -450,6 +472,19 @@ class FeedParser:
             self.state = MOVE
             return
         raise QipuSyntaxError(f"无法识别的谱符 {ch!r}（U+{ord(ch):04x}）")
+
+    def _close_comment(self) -> None:
+        # 评语归属于闭合时游标所在节点（其后的第一手尚未出现），用于课件讲解段落。
+        if self.record_events:
+            self._emit({
+                "type": "comment",
+                "text": "".join(self.comment_chars) if self.comment_chars is not None else "",
+                "at": self.cur,
+                "line": self.current_line_id,
+                "depth": self.depth,
+            })
+            self.comment_chars = None
+        self.state = WS
 
     def _commit_move(self) -> None:
         atom = self.move_chars

@@ -7,18 +7,17 @@ import {
   FeedParser,
 } from './core.mjs';
 import { ReviewDesk, runJumpChoreography, pathKey } from './desk.mjs';
+import {
+  COURSEWARE_DEMO_RECORD,
+  CoursewareBuilder,
+  buildCourseware,
+  generateQuestionBank,
+  mulberry32,
+  questionFingerprint,
+} from './courseware.mjs';
 import { SAMPLE_RECORD, SAMPLE_FIXTURE } from './sample.generated.mjs';
 
-export function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function rand() {
-    a |= 0;
-    a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+export { mulberry32 };
 
 function diagramMap(tree) {
   const map = new Map();
@@ -290,6 +289,55 @@ export function runAcceptance() {
     }
     if (!threw) throw new Error('越界路径未抛出 PathError');
     return { rejected: [0, 0, 9] };
+  });
+
+  check('课件断点枚举：括号与转义评语内每个断点重播，题面/轮走方/遮住后续与整读分毫不差', () => {
+    const spec = { line: 1, stops: [1, 3] };
+    const reference = JSON.stringify(buildCourseware(COURSEWARE_DEMO_RECORD, spec));
+    const text = COURSEWARE_DEMO_RECORD;
+    // 演示谱必须真的含有括号与转义序列，否则下方枚举覆盖不到这些断点类型。
+    const parens = (text.match(/[()]/g) || []).length;
+    const escapes = (text.match(/\\[{}\\]/g) || []).length;
+    if (parens === 0 || escapes === 0) throw new Error('演示谱缺少括号或转义序列，断点枚举失去意义');
+    for (let i = 1; i < text.length; i += 1) {
+      const builder = new CoursewareBuilder(spec);
+      builder.feed(text.slice(0, i));
+      builder.feed(text.slice(i));
+      if (JSON.stringify(builder.end()) !== reference) {
+        throw new Error(`断点 ${i}/${text.length} 处课件与整读不一致`);
+      }
+    }
+    // 逐 UTF-8 字节喂入同样必须一致（评语含多字节字符与转义符）。
+    const byteBuilder = new CoursewareBuilder(spec);
+    for (const b of new TextEncoder().encode(text)) byteBuilder.feed(b);
+    if (JSON.stringify(byteBuilder.end()) !== reference) {
+      throw new Error('逐字节喂入的课件与整读不一致');
+    }
+    return { splits: text.length - 1, parens, escapes, bytes: new TextEncoder().encode(text).length };
+  });
+
+  check('题库 40 题：外观相同但轮到不同方走的局面判分不串', () => {
+    const { bank, questions, collisionPairs } = generateQuestionBank();
+    if (bank.size !== 40) throw new Error(`题库应为 40 题，实际 ${bank.size}`);
+    if (collisionPairs.length !== 20) throw new Error(`同貌对应为 20，实际 ${collisionPairs.length}`);
+    for (const [a, b] of collisionPairs) {
+      const qa = bank.get(a);
+      const qb = bank.get(b);
+      if (JSON.stringify(qa.diagram) !== JSON.stringify(qb.diagram)) throw new Error(`${a}/${b} 盘面不同`);
+      if (qa.sideToMove === qb.sideToMove) throw new Error(`${a}/${b} 轮到同一方`);
+      if (questionFingerprint(qa) === questionFingerprint(qb)) throw new Error(`${a}/${b} 指纹相同`);
+    }
+    let own = 0;
+    let cross = 0;
+    for (const q of questions) {
+      if (bank.score(q.id, q.answer.text).correct) own += 1;
+      for (const other of questions) {
+        if (other.id !== q.id && bank.score(other.id, q.answer.text).correct) cross += 1;
+      }
+    }
+    if (own !== 40) throw new Error(`自答对题数 ${own}/40`);
+    if (cross !== 0) throw new Error(`交叉判分出现 ${cross} 次串题`);
+    return { questions: bank.size, collisionPairs: collisionPairs.length, own, cross };
   });
 
   const ok = checks.every((c) => c.ok);

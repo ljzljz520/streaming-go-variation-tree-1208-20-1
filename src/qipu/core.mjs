@@ -2,7 +2,7 @@
 //
 // QPF-1 谱式：
 //   @board N                 棋盘边长（默认 8，坐标列 a.. 行 1..N，N<=9）
-//   { 注释 }                  可跨行注释，UTF-8
+//   { 注释 }                  可跨行注释，UTF-8；\{ \} \\ 为转义（评语可含花括号与反斜杠）
 //   1. Bd4 We4                手：颜色 B/W + 列字母 + 行数字（固定 3 字符原子）
 //   数字与点组成的着法序号（1. / 2...）按注解跳过
 //   ( ... )                   括号开/合一个变例分支；可嵌套，三层以上同理
@@ -348,12 +348,16 @@ export class ScoreTree {
 const STATE = {
   WS: 'ws',
   COMMENT: 'comment',
+  COMMENT_ESC: 'commentEsc',
   NUM: 'num',
   MOVE: 'move',
   HDR_KEY: 'hdrKey',
   HDR_BOARD: 'hdrBoard',
   HDR_SKIP: 'hdrSkip',
 };
+
+// 评语转义符：\{ \} \\ 分别产出字面 { } \；反斜杠后接其他字符时反斜杠按字面保留。
+const COMMENT_ESCAPABLE = new Set(['{', '}', '\\']);
 
 // 增量谱式读取器：任意切分（含逐字节）都可重播；未收完的手原子保留在实例上。
 export class FeedParser {
@@ -374,6 +378,7 @@ export class FeedParser {
     this.charsFed = 0;
     this.events = options.recordEvents ? [] : null; // 高频读谱路径默认不记录事件对象
     this.recordEvents = Boolean(options.recordEvents);
+    this.commentChars = null; // recordEvents 时缓存当前评语字符（闭合时随事件发出）
     this.closed = false;
   }
 
@@ -440,7 +445,24 @@ export class FeedParser {
   _char(ch) {
     switch (this.state) {
       case STATE.COMMENT:
-        if (ch === '}') this.state = STATE.WS;
+        if (ch === '\\') {
+          this.state = STATE.COMMENT_ESC;
+          return;
+        }
+        if (ch === '}') {
+          this._closeComment();
+          return;
+        }
+        if (this.commentChars) this.commentChars.push(ch);
+        return;
+      case STATE.COMMENT_ESC:
+        // 转义状态随实例保持，断包落在反斜杠与转义字符之间也能正确续接。
+        if (COMMENT_ESCAPABLE.has(ch)) {
+          if (this.commentChars) this.commentChars.push(ch);
+        } else if (this.commentChars) {
+          this.commentChars.push('\\', ch);
+        }
+        this.state = STATE.COMMENT;
         return;
       case STATE.WS:
         this._wsChar(ch);
@@ -490,6 +512,7 @@ export class FeedParser {
   _wsChar(ch) {
     if (/\s/.test(ch)) return;
     if (ch === '{') {
+      if (this.recordEvents) this.commentChars = [];
       this.state = STATE.COMMENT;
       return;
     }
@@ -517,6 +540,21 @@ export class FeedParser {
       return;
     }
     throw new QipuSyntaxError(`无法识别的谱符 "${ch}"（U+${ch.codePointAt(0).toString(16)}）`);
+  }
+
+  _closeComment() {
+    // 评语归属于闭合时游标所在节点（其后的第一手尚未出现），用于课件讲解段落。
+    if (this.recordEvents) {
+      this._emit({
+        type: 'comment',
+        text: this.commentChars ? this.commentChars.join('') : '',
+        at: this.cur,
+        line: this.currentLineId,
+        depth: this.depth,
+      });
+      this.commentChars = null;
+    }
+    this.state = STATE.WS;
   }
 
   _commitMove() {

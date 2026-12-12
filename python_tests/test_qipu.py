@@ -31,6 +31,17 @@ from qipu import (  # noqa: E402
 from qipu.acceptance import random_walk_invariants, run_acceptance, scripted_isolation  # noqa: E402
 from qipu.desk import path_key, run_jump_choreography  # noqa: E402
 from qipu.bench import generate_bench_record, run_benchmark  # noqa: E402
+from qipu.courseware import (  # noqa: E402
+    COURSEWARE_DEMO_RECORD,
+    CoursewareBuilder,
+    QuestionBank,
+    build_courseware,
+    generate_courseware_spec,
+    generate_question_bank,
+    question_fingerprint,
+    run_courseware_benchmark,
+    score_attempt,
+)
 
 SAMPLE_FILE = REPO_ROOT / "sample" / "sample.qipu"
 LEAVES_FILE = REPO_ROOT / "sample" / "leaves.json"
@@ -247,6 +258,131 @@ class AcceptanceAndBenchTests(unittest.TestCase):
         self.assertIn("bestMovesPerSec", r)
         self.assertGreater(r["bestMovesPerSec"], 0)
         self.assertLessEqual(r["rssDeltaMiB"], 60)
+
+
+DEMO_SPEC = {"line": 1, "stops": [1, 3]}
+
+
+class CoursewareTests(unittest.TestCase):
+    def test_comment_escapes_do_not_close_early_and_survive_splits(self):
+        text = "1. Bd4 { 要点 \\} 与 \\\\ 与 \\{ 全 } We4"
+        parser = FeedParser(record_events=True)
+        parser.feed(text)
+        parser.end()
+        comments = [e for e in parser.events if e["type"] == "comment"]
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments[0]["text"], " 要点 } 与 \\ 与 { 全 ")
+        self.assertEqual(comments[0]["at"], 1)
+        self.assertEqual(parser.tree.move_count, 2)
+
+        p2 = FeedParser(record_events=True)
+        for ch in text:
+            p2.feed(ch)
+        p2.end()
+        self.assertEqual([e for e in p2.events if e["type"] == "comment"], comments)
+
+    def test_comment_events_carry_owner_node_and_line(self):
+        parser = FeedParser(record_events=True)
+        parser.feed("1. Bd4 { 主线 } We4 ( 2. Bc3 { 变例 } Wd5 ) 2. Bf3 { 未闭合")
+        tree = parser.end()
+        comments = [e for e in parser.events if e["type"] == "comment"]
+        self.assertEqual(len(comments), 2)
+        self.assertEqual(comments[0]["at"], tree.lines[0]["nodes"][0])
+        self.assertEqual(comments[0]["line"], 0)
+        self.assertEqual(comments[1]["line"], 1)
+
+    def test_courseware_question_side_to_move_and_masked_continuation(self):
+        tree = parse_record(COURSEWARE_DEMO_RECORD)
+        cw = build_courseware(COURSEWARE_DEMO_RECORD, DEMO_SPEC)
+        self.assertEqual(cw["format"], "qipu-courseware-1")
+        self.assertEqual([m["text"] for m in cw["moves"]], ["Bf4", "We6", "Be3", "Wc6"])
+        self.assertEqual(cw["moves"][0]["note"], "变例一：侧翼展开")
+        q0, q1 = cw["questions"]
+        self.assertEqual(q0["diagram"], tree.board_at_path(q0["path"]).diagram())
+        self.assertEqual(q1["diagram"], tree.board_at_path(q1["path"]).diagram())
+        self.assertEqual(q0["sideToMove"], "W")
+        self.assertEqual(q0["answer"]["text"], "We6")
+        self.assertEqual([m["text"] for m in q0["masked"]], ["We6", "Be3", "Wc6"])
+        self.assertEqual([m["text"] for m in q1["masked"]], ["Wc6"])
+        for q in cw["questions"]:
+            self.assertGreaterEqual(len(q["candidates"]), 3)
+            self.assertEqual(sum(1 for c in q["candidates"] if c["correct"]), 1)
+            self.assertEqual(len({c["code"] for c in q["candidates"]}), len(q["candidates"]))
+        locks = [s["lockedBy"] for s in cw["segments"]]
+        self.assertEqual(locks, [None, q0["id"], q1["id"]])
+
+    def test_line_selection_by_path_and_spec_validation(self):
+        by_path = build_courseware(COURSEWARE_DEMO_RECORD, {"path": [0, 0, 0, 0, 0], "stops": [0]})
+        self.assertEqual(by_path["lineId"], 1)
+        self.assertEqual(by_path["questions"][0]["answer"]["text"], "Bf4")
+        with self.assertRaises(Exception):
+            build_courseware(COURSEWARE_DEMO_RECORD, {"line": 99})
+        with self.assertRaises(Exception):
+            build_courseware(COURSEWARE_DEMO_RECORD, {"line": 1, "stops": [4]})
+        with self.assertRaises(PathError):
+            build_courseware(COURSEWARE_DEMO_RECORD, {"path": [0, 0, 9]})
+
+    def test_every_split_and_byte_feed_match_whole_read(self):
+        reference = json.dumps(build_courseware(COURSEWARE_DEMO_RECORD, DEMO_SPEC),
+                               sort_keys=True, ensure_ascii=False)
+        text = COURSEWARE_DEMO_RECORD
+        for i in range(1, len(text)):
+            builder = CoursewareBuilder(DEMO_SPEC)
+            builder.feed(text[:i])
+            builder.feed(text[i:])
+            self.assertEqual(
+                json.dumps(builder.end(), sort_keys=True, ensure_ascii=False),
+                reference,
+                msg=f"断点 {i}",
+            )
+        byte_builder = CoursewareBuilder(DEMO_SPEC)
+        for b in text.encode("utf-8"):
+            byte_builder.feed(b)
+        self.assertEqual(json.dumps(byte_builder.end(), sort_keys=True, ensure_ascii=False), reference)
+
+    def test_scoring_attempt_forms_and_rejection(self):
+        cw = build_courseware(COURSEWARE_DEMO_RECORD, DEMO_SPEC)
+        q = cw["questions"][0]
+        self.assertTrue(score_attempt(q, "We6")["correct"])
+        self.assertTrue(score_attempt(q, {"x": 4, "y": 5})["correct"])
+        self.assertTrue(score_attempt(q, q["answer"]["code"])["correct"])
+        self.assertFalse(score_attempt(q, "Be6")["correct"])
+        self.assertFalse(score_attempt(q, {"x": 5, "y": 5})["correct"])
+        self.assertFalse(score_attempt(q, "Wc6")["correct"])
+
+    def test_question_bank_never_mixes_lookalike_answers(self):
+        r = generate_question_bank()
+        bank, questions, pairs = r["bank"], r["questions"], r["collisionPairs"]
+        self.assertEqual(len(bank), 40)
+        self.assertEqual(len(pairs), 20)
+        for a, b in pairs:
+            qa, qb = bank.get(a), bank.get(b)
+            self.assertEqual(qa["diagram"], qb["diagram"])
+            self.assertNotEqual(qa["sideToMove"], qb["sideToMove"])
+            self.assertNotEqual(question_fingerprint(qa), question_fingerprint(qb))
+            self.assertFalse(bank.score(qb["id"], qa["answer"]["text"])["correct"])
+            self.assertFalse(bank.score(qa["id"], qb["answer"]["text"])["correct"])
+        for q in questions:
+            self.assertTrue(bank.score(q["id"], q["answer"]["text"])["correct"])
+            for other in questions:
+                if other["id"] != q["id"]:
+                    self.assertFalse(bank.score(other["id"], q["answer"]["text"])["correct"])
+        self.assertEqual(len({question_fingerprint(q) for q in questions}), 40)
+        with self.assertRaises(Exception):
+            QuestionBank([questions[0], questions[0]])
+
+    def test_courseware_spec_generator_deterministic(self):
+        a = generate_courseware_spec(7)
+        self.assertEqual(a["text"], generate_courseware_spec(7)["text"])
+        cw = build_courseware(a["text"], a)
+        self.assertEqual(len(cw["questions"]), 2)
+
+    def test_dual_core_bench_500_sets_under_1_4s(self):
+        r = run_courseware_benchmark(sets=500, workers=2)
+        self.assertEqual(r["built"], 500)
+        self.assertEqual(r["workers"], 2)
+        self.assertLess(r["ms"], 1400, msg=f"耗时 {r['ms']}ms 应低于 1400ms")
+        self.assertTrue(r["pass"])
 
 
 if __name__ == "__main__":

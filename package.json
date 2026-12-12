@@ -12,6 +12,9 @@
     "accept": "node bin/qipu.mjs accept",
     "leaves": "node bin/qipu.mjs leaves",
     "parse": "node bin/qipu.mjs parse",
+    "courseware": "node bin/qipu.mjs courseware",
+    "cwbench": "node bin/qipu.mjs cwbench",
+    "cwbank": "node bin/qipu.mjs cwbank",
     "bench": "node bin/qipu.mjs bench",
     "gen-sample": "node scripts/gen-sample-module.mjs",
     "build": "node scripts/build-desk.mjs",
@@ -19,6 +22,8 @@
     "test:py": "python3 -m unittest discover -s python_tests -t .",
     "accept:py": "python3 -m qipu accept",
     "leaves:py": "python3 -m qipu leaves",
+    "courseware:py": "python3 -m qipu courseware",
+    "cwbench:py": "python3 -m qipu cwbench",
     "bench:py": "python3 -m qipu bench",
     "serve:py": "python3 -m qipu serve",
     "test:all": "npm test && npm run test:py"

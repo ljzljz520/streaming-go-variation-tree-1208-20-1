@@ -13,6 +13,13 @@ from .core import (
     replay_byte_by_byte,
     replay_chunks,
 )
+from .courseware import (
+    COURSEWARE_DEMO_RECORD,
+    CoursewareBuilder,
+    build_courseware,
+    generate_question_bank,
+    question_fingerprint,
+)
 from .desk import ReviewDesk, path_key, run_jump_choreography
 from .sample import HAND_DIAGRAMS, SAMPLE_FIXTURE, SAMPLE_RECORD
 
@@ -274,6 +281,63 @@ def run_acceptance() -> dict:
         raise AssertionError("越界路径未抛出 PathError")
 
     checks.append(_check("非法祖先序列被拒绝（PathError）", c_bad_path))
+
+    def c_courseware_splits():
+        spec = {"line": 1, "stops": [1, 3]}
+        reference = json.dumps(build_courseware(COURSEWARE_DEMO_RECORD, spec),
+                               sort_keys=True, ensure_ascii=False)
+        text = COURSEWARE_DEMO_RECORD
+        # 演示谱必须真的含有括号与转义序列，否则下方枚举覆盖不到这些断点类型。
+        parens = sum(1 for ch in text if ch in "()")
+        escapes = sum(1 for i in range(len(text) - 1)
+                      if text[i] == "\\" and text[i + 1] in "{}\\")
+        if parens == 0 or escapes == 0:
+            raise AssertionError("演示谱缺少括号或转义序列，断点枚举失去意义")
+        for i in range(1, len(text)):
+            builder = CoursewareBuilder(spec)
+            builder.feed(text[:i])
+            builder.feed(text[i:])
+            got = json.dumps(builder.end(), sort_keys=True, ensure_ascii=False)
+            if got != reference:
+                raise AssertionError(f"断点 {i}/{len(text)} 处课件与整读不一致")
+        byte_builder = CoursewareBuilder(spec)
+        for b in text.encode("utf-8"):
+            byte_builder.feed(b)
+        if json.dumps(byte_builder.end(), sort_keys=True, ensure_ascii=False) != reference:
+            raise AssertionError("逐字节喂入的课件与整读不一致")
+        return {"splits": len(text) - 1, "parens": parens, "escapes": escapes,
+                "bytes": len(text.encode('utf-8'))}
+
+    checks.append(_check("课件断点枚举：括号与转义评语内每个断点重播，题面/轮走方/遮住后续与整读分毫不差",
+                         c_courseware_splits))
+
+    def c_question_bank():
+        r = generate_question_bank()
+        bank, questions, pairs = r["bank"], r["questions"], r["collisionPairs"]
+        if len(bank) != 40:
+            raise AssertionError(f"题库应为 40 题，实际 {len(bank)}")
+        if len(pairs) != 20:
+            raise AssertionError(f"同貌对应为 20，实际 {len(pairs)}")
+        for a, b in pairs:
+            qa, qb = bank.get(a), bank.get(b)
+            if qa["diagram"] != qb["diagram"]:
+                raise AssertionError(f"{a}/{b} 盘面不同")
+            if qa["sideToMove"] == qb["sideToMove"]:
+                raise AssertionError(f"{a}/{b} 轮到同一方")
+            if question_fingerprint(qa) == question_fingerprint(qb):
+                raise AssertionError(f"{a}/{b} 指纹相同")
+        own = sum(1 for q in questions if bank.score(q["id"], q["answer"]["text"])["correct"])
+        cross = sum(
+            1 for q in questions for o in questions
+            if o["id"] != q["id"] and bank.score(o["id"], q["answer"]["text"])["correct"]
+        )
+        if own != 40:
+            raise AssertionError(f"自答对题数 {own}/40")
+        if cross != 0:
+            raise AssertionError(f"交叉判分出现 {cross} 次串题")
+        return {"questions": len(bank), "collisionPairs": len(pairs), "own": own, "cross": cross}
+
+    checks.append(_check("题库 40 题：外观相同但轮到不同方走的局面判分不串", c_question_bank))
 
     passed = sum(1 for c in checks if c["ok"])
     return {"ok": passed == len(checks), "total": len(checks), "passed": passed, "checks": checks}

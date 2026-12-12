@@ -22,6 +22,15 @@ from .core import (
     cut_around_brackets,
     replay_chunks,
 )
+from .courseware import (
+    COURSEWARE_DEMO_RECORD,
+    CoursewareBuilder,
+    QuestionBank,
+    build_courseware,
+    generate_question_bank,
+    question_fingerprint,
+    score_attempt,
+)
 from .desk import ReviewDesk, find_isomorphic_branch, run_jump_choreography, path_key
 from .sample import SAMPLE_RECORD, SAMPLE_FIXTURE, HAND_DIAGRAMS
 
@@ -31,6 +40,9 @@ __all__ = [
     "replay_byte_by_byte", "cut_around_brackets", "replay_chunks",
     "ReviewDesk", "find_isomorphic_branch", "run_jump_choreography", "path_key",
     "SAMPLE_RECORD", "SAMPLE_FIXTURE", "HAND_DIAGRAMS",
+    "COURSEWARE_DEMO_RECORD", "CoursewareBuilder", "QuestionBank",
+    "build_courseware", "generate_question_bank", "question_fingerprint",
+    "score_attempt",
 ]
 
 __version__ = "1.0.0"

@@ -1,5 +1,5 @@
 // src/web/app.mjs —— 复盘桌前端：棋盘渲染、主谱步进、旁支签出、祖先序列跳转、
-// 分段重播与验收面板。所有定位都交给 ReviewDesk/ScoreTree 严格验证。
+// 分段重播与验收面板，以及局面讲解课件（关键手答题关卡）播放器。
 import {
   parseRecord,
   cutAroundBrackets,
@@ -9,6 +9,11 @@ import {
 } from '../qipu/core.mjs';
 import { ReviewDesk, pathKey, runJumpChoreography } from '../qipu/desk.mjs';
 import { runAcceptance } from '../qipu/acceptance.mjs';
+import {
+  COURSEWARE_DEMO_RECORD,
+  buildCourseware,
+  scoreAttempt,
+} from '../qipu/courseware.mjs';
 import { SAMPLE_RECORD, SAMPLE_FIXTURE } from '../qipu/sample.generated.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -54,6 +59,12 @@ const els = {
   pasteCancel: $('pasteCancel'),
   pasteLoad: $('pasteLoad'),
   toast: $('toast'),
+  cwBadge: $('cwBadge'),
+  cwLine: $('cwLine'),
+  cwStops: $('cwStops'),
+  btnCwBuild: $('btnCwBuild'),
+  btnCwDemo: $('btnCwDemo'),
+  cwPlayer: $('cwPlayer'),
 };
 
 let recordText = SAMPLE_RECORD;
@@ -62,6 +73,11 @@ let tree = parseRecord(recordText);
 let desk = new ReviewDesk(tree, { mainIndex: -1 });
 const labEntries = [];
 let toastTimer = null;
+
+// 课件播放器状态：courseware 为当前课件；solved 记录已答对的题 id。
+let courseware = null;
+let cwSolved = new Set();
+let cwAttempts = 0;
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (ch) => ({
@@ -353,6 +369,98 @@ function renderLeaves() {
   }).join('');
 }
 
+// ---------- 局面讲解课件 ----------
+
+function renderCwLineOptions() {
+  els.cwLine.innerHTML = tree.lines.map((line) => {
+    const label = line.id === 0
+      ? `主谱 L0（${line.nodes.length} 手）`
+      : `旁支 L${line.id} · 第 ${line.depth} 层（${line.nodes.length} 手）`;
+    return `<option value="${line.id}">${label}</option>`;
+  }).join('');
+}
+
+function resetCourseware() {
+  courseware = null;
+  cwSolved = new Set();
+  cwAttempts = 0;
+  els.cwBadge.textContent = '未生成';
+  els.cwPlayer.innerHTML = '<div class="checkout-empty">选择谱线与关键手后点「生成课件」；或点「演示课件」加载带转义评语的示例谱。</div>';
+}
+
+function renderQuestionCard(q) {
+  const idx = courseware.questions.indexOf(q) + 1;
+  const cands = q.candidates.map((c, i) =>
+    `<button class="btn cw-cand" data-qid="${q.id}" data-cand="${i}">${escapeHtml(c.text)}</button>`,
+  ).join('');
+  return `<div class="cw-question">
+    <div class="cw-q-head">第 ${idx} 题 · 关键下一手被挡住 · 轮到 <strong>${q.sideToMove === 'B' ? '黑方 B' : '白方 W'}</strong> 走</div>
+    ${diagramHtml(q.diagram)}
+    <div class="cw-cands">${cands}</div>
+  </div>`;
+}
+
+function renderCourseware() {
+  if (!courseware) return;
+  const cw = courseware;
+  const total = cw.questions.length;
+  const solvedCount = cw.questions.filter((q) => cwSolved.has(q.id)).length;
+  els.cwBadge.textContent = total ? `已解锁 ${solvedCount}/${total} 题` : `${cw.moves.length} 手 · 无关卡`;
+  const active = cw.questions.find((q) => !cwSolved.has(q.id)) || null;
+
+  const parts = [];
+  for (const seg of cw.segments) {
+    const locked = seg.lockedBy && !cwSolved.has(seg.lockedBy);
+    if (locked) {
+      if (active && seg.lockedBy === active.id) {
+        parts.push(renderQuestionCard(active));
+        parts.push(`<div class="cw-seg locked">🔒 后续 ${seg.moves.length} 手已被遮住，答对后放行</div>`);
+      } else {
+        parts.push(`<div class="cw-seg locked">🔒 ${seg.moves.length} 手仍被遮住（先答对前面的题）</div>`);
+      }
+    } else {
+      const chips = seg.moves.map((m) => {
+        const note = m.note ? `<span class="cw-note">${escapeHtml(m.note)}</span>` : '';
+        return `<span class="move-chip cw-chip ${m.side}">${escapeHtml(m.text)}</span>${note}`;
+      }).join('');
+      parts.push(`<div class="cw-seg">${chips}</div>`);
+    }
+  }
+  if (!active && total) {
+    parts.push(`<div class="cw-done">全部 ${total} 题已答对，课件片段全部放行 ✓（累计误答 ${cwAttempts} 次）</div>`);
+  }
+  els.cwPlayer.innerHTML = parts.join('');
+
+  els.cwPlayer.querySelectorAll('button[data-cand]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const q = courseware.questions.find((x) => x.id === btn.dataset.qid);
+      const cand = q.candidates[Number(btn.dataset.cand)];
+      if (scoreAttempt(q, { code: cand.code }).correct) {
+        cwSolved.add(q.id);
+        toast(`回答正确：${q.answer.text}，被遮住的后续片段已放行`, 'ok');
+        renderCourseware();
+      } else {
+        cwAttempts += 1;
+        btn.classList.add('wrong');
+        btn.disabled = true;
+        toast(`不是这一手（找 ${q.sideToMove === 'B' ? '黑' : '白'}方关键手），再想想`, 'err');
+      }
+    });
+  });
+}
+
+function buildCw(spec) {
+  try {
+    courseware = buildCourseware(recordText, spec);
+    cwSolved = new Set();
+    cwAttempts = 0;
+    renderCourseware();
+    labLog(`课件已生成：${courseware.id} · 谱线 L${courseware.lineId} 共 ${courseware.moves.length} 手、${courseware.questions.length} 道关键手题。`, 'ok');
+  } catch (err) {
+    toast(`课件生成失败：${err.message}`, 'err');
+  }
+}
+
 // ---------- 实验室日志与验收 ----------
 
 function renderLabLog() {
@@ -483,6 +591,8 @@ function loadRecord(text, name) {
     labEntries.length = 0;
     renderAll();
     renderLeaves();
+    renderCwLineOptions();
+    resetCourseware();
     labLog(`已载入《${name}》：${next.moveCount} 手、${next.lines.length} 条谱线、${next.size}×${next.size} 棋盘。`, 'ok');
     toast(`已载入《${name}》`, 'ok');
     return true;
@@ -518,6 +628,20 @@ els.btnCutReplay.addEventListener('click', runCutReplay);
 els.btnByteReplay.addEventListener('click', runByteReplay);
 els.btnJumpDemo.addEventListener('click', runJumpDemo);
 els.btnResetSample.addEventListener('click', () => loadRecord(SAMPLE_RECORD, 'sample/sample.qipu（内置三层样例）'));
+
+els.btnCwBuild.addEventListener('click', () => {
+  const line = Number(els.cwLine.value);
+  const stops = els.cwStops.value.split(',').map((s) => s.trim()).filter(Boolean)
+    .map(Number).filter((n) => Number.isInteger(n) && n >= 0);
+  buildCw({ line, stops });
+});
+els.btnCwDemo.addEventListener('click', () => {
+  if (loadRecord(COURSEWARE_DEMO_RECORD, '课件演示谱（含转义评语）')) {
+    els.cwLine.value = '1';
+    els.cwStops.value = '1,3';
+    buildCw({ line: 1, stops: [1, 3] });
+  }
+});
 
 els.btnOpenFile.addEventListener('click', () => els.fileInput.click());
 els.fileInput.addEventListener('change', async () => {
@@ -574,7 +698,9 @@ window.__qipuDesk = {
   get recordName() { return recordName; },
   get tree() { return tree; },
   get desk() { return desk; },
+  get courseware() { return courseware; },
   loadRecord,
+  buildCourseware: (spec) => buildCourseware(recordText, spec),
   runAcceptance: () => runAcceptance(),
   runCutReplay,
   runByteReplay,
@@ -585,6 +711,8 @@ window.__qipuDesk = {
 // ---------- 首屏：渲染样例并自动跑一遍验收，让打开即见绿色结论 ----------
 renderAll();
 renderLeaves();
+renderCwLineOptions();
+resetCourseware();
 renderLabLog();
 runAcceptancePanel();
 labLog('内置样例已开桌：三层括号变化、4 个叶节点。可用 ← / → 沿主谱落子，在 Wd5 分歧点选择旁支。');
