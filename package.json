@@ -1,0 +1,30 @@
+{
+  "name": "qipu-review-desk",
+  "version": "1.0.0",
+  "private": true,
+  "description": "分段吃进棋谱的复盘桌：主谱逐步落子、三层变例展开与退回、祖先序列寻址、逐字节重播验收与高性能解析核心",
+  "type": "module",
+  "bin": {
+    "qipu-review": "bin/qipu.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "accept": "node bin/qipu.mjs accept",
+    "leaves": "node bin/qipu.mjs leaves",
+    "parse": "node bin/qipu.mjs parse",
+    "bench": "node bin/qipu.mjs bench",
+    "gen-sample": "node scripts/gen-sample-module.mjs",
+    "build": "node scripts/build-desk.mjs",
+    "start": "node bin/qipu.mjs serve",
+    "test:py": "python3 -m unittest discover -s python_tests -t .",
+    "accept:py": "python3 -m qipu accept",
+    "leaves:py": "python3 -m qipu leaves",
+    "bench:py": "python3 -m qipu bench",
+    "serve:py": "python3 -m qipu serve",
+    "test:all": "npm test && npm run test:py"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

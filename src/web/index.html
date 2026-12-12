@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>QIPU 棋谱复盘桌 · 分段读谱与三层变例</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">♜</span>
+      <div>
+        <h1>棋谱复盘桌</h1>
+        <p class="brand-sub">QIPU 分段吃谱 · 主谱落子 · 旁支展开 · 祖先序列定位</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="btnOpenFile" class="btn">打开谱文件</button>
+      <input id="fileInput" type="file" accept=".qipu,.txt,text/plain" hidden />
+      <button id="btnPaste" class="btn">粘贴谱文</button>
+      <button id="btnResetSample" class="btn btn-primary">内置三层样例</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel board-panel" aria-label="棋盘与主谱步进">
+      <div class="board-stage">
+        <div class="board-frame" id="boardFrame">
+          <div class="corner"></div>
+          <div class="axis axis-col" id="colLabels" aria-hidden="true"></div>
+          <div class="axis axis-row" id="rowLabels" aria-hidden="true"></div>
+          <div class="board" id="board" role="img" aria-label="当前盘面"></div>
+        </div>
+        <div class="board-caption" id="boardCaption">开局空盘</div>
+      </div>
+
+      <div class="context-bar">
+        <div class="context-line" id="contextLine">当前：主谱</div>
+        <div class="stepper" role="group" aria-label="当前谱线步进">
+          <button id="btnStepBack" class="btn step" title="上一手（←）">◀ 上一手</button>
+          <button id="btnStepForward" class="btn step btn-primary" title="下一手（→）">下一手 ▶</button>
+        </div>
+        <div class="key-hint">键盘 ← / → 沿当前谱线落子；旁支内步进会自动记住签出位置</div>
+      </div>
+
+      <div class="path-card">
+        <div class="path-head">
+          <span class="card-title">当前盘面的可验证祖先序列</span>
+          <span class="path-verify" id="pathVerify">已验证</span>
+        </div>
+        <div class="path-chips" id="pathChips"></div>
+        <div class="current-move" id="currentMove"></div>
+      </div>
+
+      <div class="choices-card">
+        <div class="card-title">分歧点的可走分支（点击即按祖先序列跳转）</div>
+        <div class="choices" id="choices"></div>
+      </div>
+    </section>
+
+    <aside class="side">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>主谱读谱游标</h2>
+          <span class="badge badge-main" id="mainBadge">0 / 8</span>
+        </div>
+        <p class="panel-note">主谱读谱状态独立保存；浏览旁支、重复签出都不会覆盖它。</p>
+        <div class="stepper">
+          <button id="btnMainStart" class="btn step" title="回到主谱开头">◀◀ 开头</button>
+          <button id="btnMainBack" class="btn step">主谱 ◀</button>
+          <button id="btnMainForward" class="btn step btn-primary">主谱 ▶</button>
+          <button id="btnMainEnd" class="btn step">结尾 ▶▶</button>
+        </div>
+        <div class="main-path" id="mainPathText"></div>
+        <button id="btnShowMain" class="btn wide">视图回到主谱游标所在手</button>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>谱线与三层变例</h2>
+          <span class="badge" id="lineCountBadge">4 条线</span>
+        </div>
+        <div id="lineTree" class="line-tree"></div>
+        <div class="branch-actions">
+          <button id="btnFork" class="btn">退回当前分歧点</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>已签出的旁支位置</h2>
+          <span class="badge" id="checkoutCount">0</span>
+        </div>
+        <div id="checkouts" class="checkouts"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>分段重播与验收</h2>
+        </div>
+        <div class="lab-grid">
+          <button id="btnAccept" class="btn btn-primary">运行 11 项验收</button>
+          <button id="btnCutReplay" class="btn">括号切分重播</button>
+          <button id="btnByteReplay" class="btn">逐字节重播</button>
+          <button id="btnJumpDemo" class="btn">跳转时序演示</button>
+        </div>
+        <div id="labLog" class="lab-log" aria-live="polite"></div>
+        <div id="acceptReport" class="accept-report"></div>
+        <h3 class="gallery-title">叶节点手摆图对照</h3>
+        <div id="leafGallery" class="leaf-gallery"></div>
+      </section>
+    </aside>
+  </main>
+
+  <div id="pasteModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="粘贴谱文">
+    <div class="modal-card">
+      <h2>粘贴 QIPU 谱文</h2>
+      <p class="panel-note">支持 <code>@board N</code>、<code>{ 注释 }</code>、<code>1. Bd4</code> 序号、<code>Bd4</code> 手原子与 <code>( )</code> 嵌套变例；可分段粘贴，解析器在每次载入时整谱重放。</p>
+      <textarea id="pasteText" spellcheck="false" placeholder="@board 8&#10;1. Bd4 We4&#10;( 3. Bf4 We6 )&#10;5. Bf3 Wc5"></textarea>
+      <div class="modal-actions">
+        <button id="pasteCancel" class="btn">取消</button>
+        <button id="pasteLoad" class="btn btn-primary">解析并开桌</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script type="module" src="app.mjs"></script>
+</body>
+</html>
